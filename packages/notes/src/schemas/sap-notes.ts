@@ -1,5 +1,9 @@
 import { z } from 'zod';
 
+/** Default and upper bound for the characters of extracted attachment text (fetch_attachment). */
+export const DEFAULT_ATTACHMENT_TEXT_CHARS = 100_000;
+export const MAX_ATTACHMENT_TEXT_CHARS = 1_000_000;
+
 const JSON_SCHEMA_2020_12 = 'https://json-schema.org/draft/2020-12/schema';
 
 /**
@@ -359,6 +363,23 @@ export const NoteAttachmentInputSchema = {
     .optional()
     .describe(
       `Filename to save as. Defaults to the server's Content-Disposition filename, then the URL basename. Directory components are removed. Existing files are never overwritten.`
+    ),
+
+  extractText: z
+    .boolean()
+    .optional()
+    .describe(
+      `Also return the attachment's text (default false). Supported: PDF (text layer per page, marked "--- Page N ---"; images and diagrams are not included), text/*, JSON and XML. Other types are saved only. Use when the user wants the content of a PDF (e.g. a cookbook or guide) summarized or searched.`
+    ),
+
+  maxChars: z
+    .number()
+    .int()
+    .min(1000)
+    .max(MAX_ATTACHMENT_TEXT_CHARS)
+    .optional()
+    .describe(
+      `Maximum characters of extracted text to return (default ${DEFAULT_ATTACHMENT_TEXT_CHARS}). Longer text is cut and textTruncated is set; the full file stays on disk.`
     )
 };
 
@@ -374,7 +395,15 @@ export const NoteAttachmentOutputSchema = {
 
   bytes: z.number().int().nonnegative().describe('Size of the saved file in bytes.'),
 
-  sha256: z.string().describe('SHA-256 of the saved bytes, for integrity checking and de-duplication.')
+  sha256: z.string().describe('SHA-256 of the saved bytes, for integrity checking and de-duplication.'),
+
+  text: z.string().optional().describe('Extracted text (only with extractText=true and a supported type).'),
+
+  pages: z.number().int().nonnegative().optional().describe('Number of PDF pages (only when text was extracted from a PDF).'),
+
+  textTruncated: z.boolean().optional().describe('True when the extracted text was cut at maxChars.'),
+
+  textError: z.string().optional().describe('Why no text was returned although extractText=true (unsupported type or unreadable file). The file is still saved.')
 };
 
 export const NoteAttachmentInputMcpSchema = mcpObjectSchema(NoteAttachmentInputSchema);
@@ -384,7 +413,7 @@ export const SAP_NOTE_ATTACHMENT_DESCRIPTION = `Download a file attached to an S
 
 USE AFTER fetch() returns an "attachments" array — pass one of those URLs verbatim. Attachments are the screenshots, PDFs, spreadsheets and archives referenced by a Note's text; the Note body often points at them with placeholders such as [image.png].
 
-Returns the saved path, content type, byte size and SHA-256. Only SAP document hosts are accepted, including redirects. Existing files are never overwritten. Downloads are limited to 100 MiB and 60 seconds.
+Returns the saved path, content type, byte size and SHA-256. With extractText=true it also returns the file's text (PDF page by page, text/JSON/XML as is), so the content can be summarized without opening the file; images and diagrams inside PDFs are not included. Only SAP document hosts are accepted, including redirects. Existing files are never overwritten. Downloads are limited to 100 MiB and 60 seconds.
 
 NOTE: an unauthenticated or expired session returns HTTP 200 with a small HTML login stub rather than an error. This tool detects that and fails instead of silently saving the stub — so a successful result means real file bytes.`;
 

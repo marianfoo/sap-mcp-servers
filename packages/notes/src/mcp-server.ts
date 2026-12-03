@@ -26,8 +26,10 @@ import {
   SAP_NOTE_GET_DESCRIPTION,
   NoteAttachmentInputMcpSchema,
   NoteAttachmentOutputMcpSchema,
-  SAP_NOTE_ATTACHMENT_DESCRIPTION
+  SAP_NOTE_ATTACHMENT_DESCRIPTION,
+  DEFAULT_ATTACHMENT_TEXT_CHARS
 } from './schemas/sap-notes.js';
+import { extractAttachmentText } from './attachment-text.js';
 import { parseNoteContent } from './html-utils.js';
 import { registerSupportPackageTool } from './support-package-tool.js';
 
@@ -377,7 +379,7 @@ class SapNoteMcpServer {
         outputSchema: NoteAttachmentOutputMcpSchema,
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true }
       },
-      async ({ url, outputDir, filename }) => {
+      async ({ url, outputDir, filename, extractText, maxChars }) => {
         logger.info('Downloading SAP Note attachment');
 
         try {
@@ -422,19 +424,45 @@ class SapNoteMcpServer {
           }
 
           const sha256 = createHash('sha256').update(body).digest('hex');
-          const output = { path: target, filename: safeName, contentType, bytes, sha256 };
+          const output: {
+            path: string; filename: string; contentType: string; bytes: number; sha256: string;
+            text?: string; pages?: number; textTruncated?: boolean; textError?: string;
+          } = { path: target, filename: safeName, contentType, bytes, sha256 };
 
           logger.info(`✅ [fetch_attachment] Saved ${bytes} bytes to ${target}`);
 
+          // Text extraction is best effort: the file is already saved, so a failure is reported, not thrown.
+          const limit = maxChars ?? DEFAULT_ATTACHMENT_TEXT_CHARS;
+          if (extractText) {
+            try {
+              const extracted = await extractAttachmentText(body, contentType, limit);
+              if (extracted) {
+                output.text = extracted.text;
+                if (extracted.pages !== undefined) output.pages = extracted.pages;
+                output.textTruncated = extracted.truncated;
+              } else {
+                output.textError = `Text extraction is not supported for ${contentType}`;
+              }
+            } catch (error) {
+              output.textError = `Text extraction failed: ${error instanceof Error ? error.message : String(error)}`;
+              logger.warn(`⚠️ [fetch_attachment] ${output.textError}`);
+            }
+          }
+
+          let text = `Saved attachment to ${target}\n` +
+                     `  filename    : ${safeName}\n` +
+                     `  content type: ${contentType}\n` +
+                     `  size        : ${bytes.toLocaleString()} bytes\n` +
+                     `  sha256      : ${sha256}`;
+          if (output.pages !== undefined) text += `\n  pages       : ${output.pages}`;
+          if (output.textError) text += `\n  text        : not extracted (${output.textError})`;
+          if (output.text !== undefined) {
+            if (output.textTruncated) text += `\n  text        : truncated at ${limit.toLocaleString()} characters (full file on disk)`;
+            text += `\n\n${output.text}`;
+          }
+
           return {
-            content: [{
-              type: 'text',
-              text: `Saved attachment to ${target}\n` +
-                    `  filename    : ${safeName}\n` +
-                    `  content type: ${contentType}\n` +
-                    `  size        : ${bytes.toLocaleString()} bytes\n` +
-                    `  sha256      : ${sha256}`
-            }],
+            content: [{ type: 'text', text }],
             structuredContent: output
           };
 
