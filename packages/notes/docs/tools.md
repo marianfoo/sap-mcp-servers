@@ -170,7 +170,7 @@ SAP Note content typically includes these sections:
 
 ## `fetch_attachment`
 
-Downloads a file attached to an SAP Note and saves it to disk.
+Downloads a file attached to an SAP Note and saves it to disk. Optionally returns its text.
 
 ### Input
 
@@ -179,6 +179,8 @@ Downloads a file attached to an SAP Note and saves it to disk.
 | `url` | string (URL) | yes | Attachment URL taken **verbatim** from the `attachments` array of `fetch()`. These URLs are opaque — do not construct them. |
 | `outputDir` | string | no | Existing local directory. Defaults to a new private directory under OS temp. |
 | `filename` | string | no | Name to save as. Defaults to Content-Disposition, then the URL basename. Directory components are removed. |
+| `extractText` | boolean | no | Also return the text (default `false`). PDF: text layer per page, marked `--- Page N ---`; `text/*`, JSON, XML: UTF-8. Other types are saved only. |
+| `maxChars` | integer | no | Cap for the returned text, 1,000 – 1,000,000 (default 100,000). The file on disk is always complete. |
 
 ### Output
 
@@ -189,6 +191,10 @@ Downloads a file attached to an SAP Note and saves it to disk.
 | `contentType` | string | Content-Type reported by SAP |
 | `bytes` | number | Size on disk |
 | `sha256` | string | SHA-256 of the bytes |
+| `text` | string | Extracted text (only with `extractText=true` and a supported type) |
+| `pages` | number | Page count, when the text came from a PDF |
+| `textTruncated` | boolean | `true` when the text was cut at `maxChars` |
+| `textError` | string | Why no text was returned although requested (unsupported type, unreadable PDF); the file is still saved |
 
 ### Notes
 
@@ -221,7 +227,15 @@ fetch(id="2187425")
 fetch_attachment(url="https://userapps.support.sap.com/...", outputDir="/tmp")
   → { path: "/tmp/TCI_for_Customer.pdf", contentType: "application/pdf",
       bytes: 878422, sha256: "6f64e07c7903..." }
+
+fetch_attachment(url="https://userapps.support.sap.com/...", outputDir="/tmp", extractText=true)
+  → { ..., pages: 14, textTruncated: false,
+      text: "--- Page 1 ---
+Transport-Based Correction Instructions ..." }
 ```
+
+PDF text comes from [unpdf](https://github.com/unjs/unpdf) (pdf.js, no native dependencies). Scanned PDFs
+without a text layer return empty pages; text extraction never turns a successful download into an error.
 
 After building from the repository root with `npm run build`, verify your setup from `packages/notes`:
 
