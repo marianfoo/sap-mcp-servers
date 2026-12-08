@@ -1,4 +1,4 @@
-import { SapWebAuthenticator, type AuthConfig, type ServiceProfile } from '@marianfoo/sap-mcp-auth';
+import { SapWebAuthenticator, loadMfaOptionsFromEnv, type AuthConfig, type ServiceProfile } from '@marianfoo/sap-mcp-auth';
 import type { ServerConfig } from './types.js';
 import { logger } from './logger.js';
 import { SapApiHubClient } from './api-hub-client.js';
@@ -24,6 +24,7 @@ export function createApiHubAuthenticator(config: ServerConfig): SapWebAuthentic
     headful: config.headful,
     tokenCacheFile: config.tokenCacheFile,
     ssoStorageStateFile: undefined,
+    ...loadMfaOptionsFromEnv(config.headful, logger),
     logger
   };
 

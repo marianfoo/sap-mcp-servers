@@ -33,7 +33,10 @@ const config: AuthConfig = {
   sapLoginUrl: 'https://me.sap.com/home',
   mfaTimeout: 180_000,
   maxSessionAgeH: 12,
-  headful: false,                     // set true when MFA / manual login is required
+  headful: false,                     // true opens a visible browser window
+  mfaMode: 'auto',                    // 'auto' | 'totp' | 'interactive' | 'headful'
+  trustBrowser: true,                 // tick "Trust this browser" (90-day MFA bypass)
+  totpSecretCommand: 'security find-generic-password -s sap-totp -w', // optional zero-touch MFA
   tokenCacheFile: '/abs/path/token-cache.json',
   ssoStorageStateFile: '/abs/path/.sap-mcp/sso-storage-state.json'
 };
@@ -83,11 +86,14 @@ async function withAuthRetry<T>(fn: (cookieHeader: string) => Promise<T>): Promi
 ## How it works
 
 - **Single-flight** — concurrent `ensureSession()` callers share one login attempt.
-- **Cookie cache** — the session is cached to `tokenCacheFile` (JSON) and reused until it nears expiry (`maxSessionAgeH`, 5-minute buffer).
+- **Cookie cache** — the session is cached to `tokenCacheFile` (JSON) and reused until the earliest cookie expiry (capped by `maxSessionAgeH`, 5-minute buffer).
+- **Trusted browser** — the login ticks SAP's "Trust this browser" box by default. The resulting 90-day cookie skips MFA on later logins. It is persisted even when the short-lived session is dropped, and its client-side `Expires` is stretched on save so a browser/profile eviction does not lose it. The trust window itself does not slide: only a fresh MFA re-arms it, so call `logout()` before it lapses. `status()` reports the server window, capped at 90 days, never the stretched client expiry.
+- **Second factor** — `mfaMode: 'auto'` generates a passcode from `totpSecret`/`totpSecretCommand` when configured, otherwise sends a desktop notification and opens a one-field `127.0.0.1` page (the browser stays headless). `'headful'` opens a visible window, `'interactive'` always asks a human, `'totp'` requires a seed.
 - **Shared SSO** — after login the Playwright storage state is written to `ssoStorageStateFile`; other SAP MCP servers seed their browser context from it, so a single SAP login is reused across services. With `sharedSsoTokenFastPath: true` a valid storage-state file is reused **without launching a browser**.
 - **`validateSession` gate** — when provided, it runs on both cached reuse and fresh login; a rejected session is evicted and re-minted once.
 - **Cookie scoping** — `cookieScope` decides which cookies form the header: `{ type: 'url', url }` (origin-scoped), `{ type: 'domain', includes, fallbackToAll? }`, or `{ type: 'all' }`.
 - **Credential-origin guard** — password login fills credentials only on SAP's public identity origin or the configured standard customer-IAS tenant, and refuses to forward the password when federation changes the origin.
+- **Keepalive** — `keepAliveIntervalMs > 0` pings the login URL periodically while the process runs, so an idle session does not expire under a running server. It does not extend MFA trust.
 
 ## API
 
@@ -96,7 +102,10 @@ async function withAuthRetry<T>(fn: (cookieHeader: string) => Promise<T>): Promi
 | Method | Description |
 | --- | --- |
 | `ensureSession(): Promise<AuthSession>` | Return a valid session, logging in if needed. |
-| `invalidateAuth(): void` | Drop the in-memory + on-disk cache; next call re-authenticates. |
+| `invalidateAuth(): void` | Drop the session (memory + disk) but **keep the trusted-device cookies**; next call re-authenticates without MFA. |
+| `dropSessionCookies(): void` | Alias for `invalidateAuth()`. |
+| `logout(): void` | Drop session **and** device cookies, so the next login asks for a passcode again (re-arms 90 days). |
+| `status(): AuthStatus` | Synchronous report: `valid`, `trustedUntil`, `trustDaysLeft`, `totpConfigured`, … |
 | `loginOnly(): Promise<AuthSession>` | Force a fresh login (useful for a `HEADFUL=true` "mint SSO state" script). |
 | `destroy(): Promise<void>` | Reset state and close any browser. |
 
@@ -126,7 +135,15 @@ interface AuthSession {
 
 ### `AuthConfig`
 
-`authMethod`, `sapUsername`, `sapPassword`, `pfxPath`, `pfxPassphrase`, `sapLoginUrl`, `mfaTimeout` (ms), `maxSessionAgeH`, `headful`, `tokenCacheFile`, `ssoStorageStateFile`, `browserType` (`'chromium'|'firefox'|'webkit'`), `launchRetries` (default 3), `sharedSsoTokenFastPath` (default false), `logger`.
+`authMethod`, `sapUsername`, `sapPassword`, `pfxPath`, `pfxPassphrase`, `sapLoginUrl`, `mfaTimeout` (ms), `maxSessionAgeH`, `headful`, `tokenCacheFile`, `ssoStorageStateFile`, `browserType` (`'chromium'|'firefox'|'webkit'`), `launchRetries` (default 3), `sharedSsoTokenFastPath` (default false), `mfaMode` (default `'headful'` when `headful`, else `'auto'`), `totpSecret`, `totpSecretCommand`, `trustBrowser` (default true), `notify` (default true), `deviceCookieExtensionDays` (default 395), `keepAliveIntervalMs` (default 0), `now` (clock override for tests), `logger`.
+
+### `loadMfaOptionsFromEnv(headful, logger?)`
+
+Returns the env-driven MFA/trusted-browser fields as an object, for servers that build their own `AuthConfig`:
+
+```ts
+const authConfig: AuthConfig = { /* … */, ...loadMfaOptionsFromEnv(config.headful, logger) };
+```
 
 ### `loadAuthConfigFromEnv(options)`
 
@@ -149,9 +166,16 @@ const config = loadAuthConfigFromEnv({
 | `SAP_USERNAME`, `SAP_PASSWORD` | Username/password auth |
 | `PFX_PATH`, `PFX_PASSPHRASE` | SAP Passport / client-certificate auth |
 | `SAP_LOGIN_URL` | Login start page (default `https://me.sap.com/home`) |
-| `HEADFUL` | `true` shows the browser (needed for MFA / interactive) |
+| `HEADFUL` | `true` opens a visible browser |
 | `MFA_TIMEOUT` | ms to wait for MFA / redirect (default `180000`) |
-| `MAX_JWT_AGE_H` / `MAX_COOKIE_AGE_H` | Cache lifetime in hours (default `12`) |
+| `MFA_MODE` | `auto` (default) \| `totp` \| `interactive` \| `headful` |
+| `TOTP_SECRET` | Base32 TOTP seed or `otpauth://` URI for zero-touch MFA |
+| `TOTP_SECRET_CMD` | Command that prints the TOTP seed |
+| `TRUST_BROWSER` | `false` disables ticking "Trust this browser" (default true) |
+| `NOTIFY` | `false` disables the desktop notification (default true) |
+| `DEVICE_COOKIE_EXTENSION_DAYS` | Client retention for device cookies (default `395`) |
+| `KEEPALIVE_INTERVAL_MS` | IdP keepalive interval, `0` = off (default `0`) |
+| `MAX_JWT_AGE_H` / `MAX_COOKIE_AGE_H` | Cache lifetime cap in hours (default `12`) |
 | `SAP_SSO_STORAGE_STATE` | Path to the shared SSO storage-state file |
 | `PLAYWRIGHT_BROWSER_TYPE` | `chromium` (default) \| `firefox` \| `webkit` |
 
@@ -174,7 +198,7 @@ identity provider.
 
 ### Also exported
 
-`isOnAuthPage`, `isAuthUrl`, `selectCookies`, `serializeCookies`, `defaultLogger`, and the error classes `AuthenticationError`, `CertificateLoadError`, `AuthenticationTimeoutError`, `BrowserNotFoundError`. The `Logger` interface lets you inject your own logger (`{ warn, error, info, debug }`); a stderr `defaultLogger` is used otherwise.
+`isOnAuthPage`, `isAuthUrl`, `selectCookies`, `serializeCookies`, `defaultLogger`, the device-cookie helpers (`isDeviceCookie`, `splitCookies`, `trustExpiresAt`, `extendDeviceCookieExpiry`, `soonestExpiry`), the TOTP helpers (`totp`, `freshTotp`, `resolveTotpSecret`, …), `computeCookieExpiry`, `promptForPasscode`, and the error classes `AuthenticationError`, `CertificateLoadError`, `AuthenticationTimeoutError`, `BrowserNotFoundError`. The `Logger` interface lets you inject your own logger (`{ warn, error, info, debug }`); a stderr `defaultLogger` is used otherwise.
 
 ### `CertHttpsClient`: certificate login without a browser
 
@@ -216,6 +240,8 @@ Set `trustedOrigins` on the client to the exact HTTPS origins for your BTP app, 
 ## Security
 
 The `tokenCacheFile` and the SSO `storageStateFile` contain **live SAP session cookies**. Treat them as secrets: store them outside your repo (e.g. `~/.sap-mcp/`), never commit them, and add them to `.gitignore`. Credentials and passphrases are never written to these files, but the cookies they hold can be used to act as you on SAP services until they expire.
+
+The cache also keeps the trusted-device cookies (90-day MFA bypass). Because they are persisted with a long client expiry, deleting the cache is the way to force a passcode again — that is exactly what `logout()` does. A TOTP seed in `TOTP_SECRET` is as sensitive as the password; prefer `TOTP_SECRET_CMD` with an OS keychain.
 
 ### Finding and recovering cached sessions
 
