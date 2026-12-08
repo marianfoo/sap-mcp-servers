@@ -1,6 +1,8 @@
 import type { Page } from 'playwright';
 import type { AuthConfig, Logger, ServiceProfile } from './types.js';
 import { AuthenticationError } from './errors.js';
+import { promptForPasscode } from './mfa-broker.js';
+import { freshTotp, resolveTotpSecret } from './totp.js';
 
 const USERNAME_SELECTORS = [
   '#j_username',
@@ -227,6 +229,26 @@ async function openAuthPage(page: Page, url: string, label: string, logger: Logg
   }
 }
 
+/**
+ * Wait until any of the selectors matches a visible element. Resilient to
+ * navigations: a destroyed execution context on one poll is simply retried.
+ */
+async function waitForAnyVisible(
+  page: Page,
+  selectors: string[],
+  timeout: number
+): Promise<{ selector: string; locator: ReturnType<Page['locator']> } | null> {
+  const deadline = Date.now() + timeout;
+  do {
+    for (const selector of selectors) {
+      const locator = page.locator(selector).first();
+      if (await locator.isVisible().catch(() => false)) return { selector, locator };
+    }
+    if (Date.now() < deadline) await page.waitForTimeout(250).catch(() => {});
+  } while (Date.now() < deadline);
+  return null;
+}
+
 async function tryFillFirstVisible(
   page: Page,
   selectors: string[],
@@ -283,9 +305,116 @@ async function clickFirstVisible(page: Page, selectors: string[], label: string,
   throw new AuthenticationError(`Could not find ${label} button on SAP login page`);
 }
 
+const OTP_SELECTORS = [
+  '#j_otpcode',
+  'input[name="j_otpcode"]',
+  'input[id*="otp" i]',
+  'input[id*="passcode" i]',
+  'input[name*="passcode" i]',
+  'input[autocomplete="one-time-code"]',
+  'input[inputmode="numeric"]'
+];
+
+const REMEMBER_ME_SELECTORS = ['#rememberme', 'input[name="rememberme"]', 'input[id*="remember" i]'];
+
+const TRUST_BROWSER_SELECTORS = ['#mfa_trust', 'input[name="mfa_trust"]', 'input[id*="trust" i]'];
+
+const METHOD_CHOOSER_SELECTORS = [
+  'text=TOTP Two-Factor Authentication',
+  'text=Two-Factor Authentication',
+  '#totp',
+  '[id*="totp" i]'
+];
+
+/** The custom SAP checkboxes are visually hidden; a DOM click works where locator.check() does not. */
+async function tickCheckbox(page: Page, selectors: string[], label: string, logger: Logger): Promise<boolean> {
+  for (const selector of selectors) {
+    // Presence only: the SAP checkboxes are visually hidden, so isVisible() is false.
+    const element = await page.$(selector).catch(() => null);
+    if (!element) continue;
+    await element
+      .evaluate(input => {
+        const checkbox = input as HTMLInputElement;
+        if (!checkbox.checked) checkbox.click();
+      })
+      .catch(() => {});
+    await element.dispose().catch(() => {});
+    logger.warn(`Ticked "${label}" (${selector})`);
+    return true;
+  }
+  logger.warn(`"${label}" checkbox not found`);
+  return false;
+}
+
+async function visible(page: Page, selectors: string[], timeout = 1500): Promise<string | null> {
+  return (await waitForAnyVisible(page, selectors, timeout))?.selector ?? null;
+}
+
+/**
+ * Complete a second-factor challenge: pick the TOTP method, obtain a passcode
+ * (generated from a seed, or asked out of band) and submit it, retrying once on
+ * a rejected code.
+ */
+async function completeMfaIfNeeded(
+  page: Page,
+  config: AuthConfig,
+  profile: ServiceProfile,
+  logger: Logger,
+  trust: boolean,
+  totpSecret: string | undefined
+): Promise<void> {
+  if (await visible(page, METHOD_CHOOSER_SELECTORS, 4000)) {
+    logger.warn('Two-factor method chooser shown; selecting TOTP');
+    await page.locator(METHOD_CHOOSER_SELECTORS[0]).first().click({ force: true }).catch(async () => {
+      await page.locator('text=Two-Factor Authentication').first().click({ force: true }).catch(() => {});
+    });
+  }
+
+  const otpSelector = await visible(page, OTP_SELECTORS, config.mfaTimeout);
+  if (!otpSelector) {
+    logger.warn('No passcode field appeared; treating the challenge as already passed');
+    return;
+  }
+
+  if (trust) await tickCheckbox(page, TRUST_BROWSER_SELECTORS, 'Trust this browser', logger);
+
+  const attempts = totpSecret ? 2 : 1;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const answer = totpSecret
+      ? { code: freshTotp(totpSecret), trust, source: 'totp' as const }
+      : await promptForPasscode({
+          serviceName: profile.serviceName,
+          account: config.sapUsername ?? 'your SAP user',
+          timeoutMs: config.mfaTimeout,
+          trustDefault: trust,
+          notify: config.notify !== false,
+          logger
+        });
+
+    logger.warn(`Submitting ${answer.source} passcode (attempt ${attempt}/${attempts})`);
+    await page.fill(otpSelector, answer.code);
+    if (answer.trust !== trust) {
+      await page.$eval(TRUST_BROWSER_SELECTORS[0], element => {
+        const box = element as HTMLInputElement;
+        if (box.checked !== answer.trust) box.click();
+      }).catch(() => {});
+    }
+    await clickFirstVisible(page, SUBMIT_SELECTORS, 'submit', logger);
+    await page.waitForTimeout(3000);
+
+    const stillOnCodePage = await page.waitForSelector(otpSelector, { timeout: 4000, state: 'visible' }).catch(() => null);
+    if (!stillOnCodePage) {
+      logger.warn('Passcode accepted');
+      return;
+    }
+    logger.warn(attempt < attempts ? 'Passcode rejected; retrying with a fresh one' : 'Passcode still rejected');
+  }
+}
+
 async function completePasswordLoginIfNeeded(
   page: Page,
   config: AuthConfig,
+  profile: ServiceProfile,
   logger: Logger,
   label: string,
   expectedHost?: string
@@ -321,32 +450,60 @@ async function completePasswordLoginIfNeeded(
       PASSWORD_SELECTORS,
       config.sapPassword!,
       'password',
-      15000,
+      20000,
       logger,
       guardPasswordFill
     );
     if (!passwordFilled) {
-      throw new AuthenticationError('Could not find password field after username submission');
+      if (await waitForAnyVisible(page, OTP_SELECTORS, 3000)) {
+        logger.warn('Password step skipped (trusted browser); passcode requested');
+      } else {
+        throw new AuthenticationError('Could not find password field after username submission');
+      }
     }
   }
 
-  await clickFirstVisible(page, SUBMIT_SELECTORS, 'submit', logger);
+  if (passwordFilled) {
+    if (config.trustBrowser !== false) {
+      await tickCheckbox(page, REMEMBER_ME_SELECTORS, 'Keep me signed in', logger);
+    }
+    await clickFirstVisible(page, SUBMIT_SELECTORS, 'submit', logger);
+    await page.waitForTimeout(3000);
+  }
 
-  await page.waitForTimeout(3000);
   const postLoginUrl = page.url();
   const postLoginTitle = await page.title();
 
   if (isOnAuthPage(postLoginUrl, postLoginTitle)) {
-    logger.warn(`Waiting up to ${config.mfaTimeout / 1000}s for MFA or final redirect`);
-    if (!config.headful) {
-      logger.warn('If MFA is required, set HEADFUL=true and rerun');
+    const wantsSeed = config.mfaMode !== 'interactive' && config.mfaMode !== 'headful';
+    const totpSecret = wantsSeed ? await resolveTotpSecret(config, logger) : undefined;
+    if (config.mfaMode === 'totp' && !totpSecret) {
+      logger.warn('MFA_MODE=totp but no TOTP seed is configured (TOTP_SECRET / TOTP_SECRET_CMD)');
     }
+    if (config.mfaMode === 'headful') {
+      logger.warn(`Waiting up to ${config.mfaTimeout / 1000}s for MFA or final redirect`);
+      await page.waitForURL(url => {
+        const value = url.toString().toLowerCase();
+        if (isAuthUrl(value)) return false;
+        return expectedHost ? value.includes(expectedHost) : true;
+      }, { timeout: config.mfaTimeout }).catch(() => {
+        logger.warn('MFA/redirect wait timed out; checking whether cookies are still usable');
+      });
+      return;
+    }
+    await completeMfaIfNeeded(page, config, profile, logger, config.trustBrowser !== false, totpSecret).catch(error => {
+      logger.warn(`Second factor could not be completed automatically: ${(error as Error).message}`);
+    });
+  }
+
+  if (isOnAuthPage(page.url(), await page.title())) {
+    logger.warn(`Waiting up to ${config.mfaTimeout / 1000}s for final redirect`);
     await page.waitForURL(url => {
       const value = url.toString().toLowerCase();
       if (isAuthUrl(value)) return false;
       return expectedHost ? value.includes(expectedHost) : true;
     }, { timeout: config.mfaTimeout }).catch(() => {
-      logger.warn('MFA/redirect wait timed out; checking whether cookies are still usable');
+      logger.warn('Redirect wait timed out; checking whether cookies are still usable');
     });
   }
 }
@@ -360,7 +517,7 @@ export async function performPasswordLogin(
   if (config.sapLoginUrl) {
     logger.warn(`Opening shared SAP login start URL: ${config.sapLoginUrl}`);
     await openAuthPage(page, config.sapLoginUrl, 'SAP login start', logger);
-    await completePasswordLoginIfNeeded(page, config, logger, 'shared SAP login');
+    await completePasswordLoginIfNeeded(page, config, profile, logger, 'shared SAP login');
   }
 
   if (profile.appUrl) {
@@ -373,7 +530,7 @@ export async function performPasswordLogin(
       return;
     }
     logger.warn(`Authentication page detected: ${pageTitle} at ${currentUrl}`);
-    await completePasswordLoginIfNeeded(page, config, logger, `${profile.serviceName} app session`, profile.expectedHost);
+    await completePasswordLoginIfNeeded(page, config, profile, logger, `${profile.serviceName} app session`, profile.expectedHost);
   }
 }
 
