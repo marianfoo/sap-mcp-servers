@@ -1,3 +1,4 @@
+import { formatSearch } from './search-results.js';
 import { config } from 'dotenv';
 import { fileURLToPath } from 'url';
 import { dirname, join, isAbsolute, resolve } from 'path';
@@ -272,39 +273,7 @@ class HttpSapNoteMcpServer {
           const searchResponse = await this.withAuthRetry(token =>
             this.sapNotesClient.searchNotes(q, token, 10)
           );
-
-          const output = {
-            totalResults: searchResponse.totalResults,
-            query: searchResponse.query,
-            results: searchResponse.results.map(note => ({
-              id: note.id,
-              title: note.title,
-              summary: note.summary,
-              component: note.component || null,
-              releaseDate: note.releaseDate,
-              language: note.language,
-              url: note.url
-            }))
-          };
-
-          let resultText = `Found ${output.totalResults} SAP Note(s) for query: "${output.query}"\n\n`;
-
-          for (const note of output.results) {
-            resultText += `**SAP Note ${note.id}**\n`;
-            resultText += `Title: ${note.title}\n`;
-            resultText += `Summary: ${note.summary}\n`;
-            resultText += `Component: ${note.component || 'Not specified'}\n`;
-            resultText += `Release Date: ${note.releaseDate}\n`;
-            resultText += `Language: ${note.language}\n`;
-            resultText += `URL: ${note.url}\n\n`;
-          }
-
-          logger.info(`✅ [sap_note_search] Returning ${output.totalResults} results`);
-
-          return {
-            content: [{ type: 'text', text: resultText }],
-            structuredContent: output
-          };
+          return formatSearch(searchResponse);
         } catch (error) {
           logger.error('❌ Search failed:', error);
           const errorMessage = error instanceof Error ? error.message : 'Unknown search error';

@@ -58,6 +58,9 @@ jobs:
       - run: npm ci
       - run: npm run build
 
+      - name: Search failure regression tests
+        run: node --test packages/notes/test/test-search-failure.js
+
       - name: Tool contract must hold before anything is published
         run: node packages/notes/test/test-tools-contract.js
 

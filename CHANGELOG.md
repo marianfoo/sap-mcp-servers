@@ -8,6 +8,22 @@ Versions up to 0.3.x were released by the upstream project,
 [marianfoo/sap-mcp-servers](https://github.com/marianfoo/sap-mcp-servers) (archived).
 This file starts where the fork does.
 
+## [0.5.3] — 2026-12-14
+
+### Fixed
+
+- Validate SAP Note and KBA identifiers against explicit metadata and SAP note
+  links. Dates in titles and numbers embedded in opaque keys can no longer
+  become note IDs. Reject conflicting identifiers, including on direct lookup.
+- Report malformed search responses and pages with no verifiable IDs as errors.
+  A valid search with zero matches still succeeds. Mixed pages keep verified
+  rows and report the omitted count in the optional `skippedResults` field.
+  `totalResults` remains the source total across all pages.
+- Check both stdio and HTTP tool responses in the offline search tests. Run
+  the search tests before packaging a tagged release as well as in CI.
+- Package direct runtime dependencies at their workspace lockfile versions so
+  the bundled Playwright and MCP SDK match the tested versions.
+
 ## [0.5.2] — 2026-10-14
 
 ### Fixed

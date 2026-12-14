@@ -78,7 +78,10 @@ export const NoteSearchOutputSchema = {
     .number()
     .int()
     .min(0)
-    .describe('Total matching notes. 0 → try different terms.'),
+    .describe('Matches across all pages before validation. results contains verified rows from this page.'),
+
+  skippedResults: z.number().int().positive().optional()
+    .describe('Rows omitted from this page because their SAP Note IDs could not be verified.'),
 
   query: z.string().describe('Executed search query (for reference).'),
 

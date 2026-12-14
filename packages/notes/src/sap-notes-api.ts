@@ -1,3 +1,4 @@
+import { directResult, parseSearchPage } from './search-results.js';
 import type { ServerConfig } from './types.js';
 import { logger } from './logger.js';
 import { existsSync } from 'fs';
@@ -16,6 +17,7 @@ export interface SapNoteResult {
 export interface SapNoteSearchResponse {
   results: SapNoteResult[];
   totalResults: number;
+  skippedResults?: number;
   query: string;
 }
 
@@ -113,140 +115,53 @@ export class SapNotesApiClient {
     logger.info(`🔍 Searching SAP Notes for: "${query}"`);
     logger.debug(`📊 Search parameters: query="${query}", maxResults=${maxResults}`);
 
+    const requested = query.trim();
+    const byId = /^\d{5,10}$/.test(requested);
+    let failure: unknown;
     try {
-      // Try primary Coveo search approach
-      try {
-        logger.debug('🔍 Attempting primary Coveo search...');
-        
-        // Get Coveo bearer token from SAP authentication
-        let coveoToken: string;
-        try {
-          coveoToken = await this.getCoveoToken(token);
-          logger.debug(`✅ Successfully obtained Coveo token (length: ${coveoToken.length})`);
-        } catch (tokenError) {
-          const tokenErrorMsg = tokenError instanceof Error ? tokenError.message : String(tokenError);
-          logger.warn(`⚠️ Coveo token extraction failed: ${tokenErrorMsg}`);
-          throw new Error(`Coveo token extraction failed: ${tokenErrorMsg}`);
-        }
-        
-        // Build Coveo search request
-        const searchUrl = `${this.coveoSearchUrl}?organizationId=${this.coveoOrgId}`;
-        logger.debug(`🌐 Coveo Search URL: ${searchUrl}`);
+      const coveoToken = await this.getCoveoToken(token);
+      // Build Coveo search request
+      const searchUrl = `${this.coveoSearchUrl}?organizationId=${this.coveoOrgId}`;
+      logger.debug(`🌐 Coveo Search URL: ${searchUrl}`);
 
-        const searchBody = this.buildCoveoSearchBody(query, maxResults);
-        logger.debug(`📤 Coveo Search Body: ${JSON.stringify(searchBody, null, 2).substring(0, 500)}...`);
+      const searchBody = this.buildCoveoSearchBody(query, maxResults);
+      logger.debug(`📤 Coveo Search Body: ${JSON.stringify(searchBody, null, 2).substring(0, 500)}...`);
 
-        const response = await fetch(searchUrl, {
-          method: 'POST',
-          headers: {
-            'accept': '*/*',
-            'accept-language': 'en-US,en;q=0.9',
-            'authorization': `Bearer ${coveoToken}`,
-            'content-type': 'application/json',
-            'cookie': token,
-            'referer': 'https://me.sap.com/',
-            'origin': 'https://me.sap.com'
-          },
-          body: JSON.stringify(searchBody)
-        });
+      const response = await fetch(searchUrl, {
+        method: 'POST',
+        headers: {
+          'accept': '*/*',
+          'accept-language': 'en-US,en;q=0.9',
+          'authorization': `Bearer ${coveoToken}`,
+          'content-type': 'application/json',
+          'cookie': token,
+          'referer': 'https://me.sap.com/',
+          'origin': 'https://me.sap.com'
+        },
+        body: JSON.stringify(searchBody)
+      });
 
-        logger.debug(`📊 Coveo Response: ${response.status} ${response.statusText}`);
-
-        if (!response.ok) {
-          const errorText = await response.text();
-          logger.error(`❌ Coveo API error: ${errorText.substring(0, 200)}`);
-          throw new Error(`Coveo API returned ${response.status}: ${errorText.substring(0, 100)}`);
-        }
-
-        const data = await response.json();
-        logger.debug(`📄 Coveo Results: ${data.totalCount || 0} results found`);
-
-        // Parse Coveo response to our format
-        const results = this.parseCoveoResponse(data);
-
-        logger.info(`✅ Found ${results.length} SAP Note(s) via Coveo`);
-
-        // If Coveo returned 0 results and query looks like a note ID, try direct lookup
-        if (results.length === 0 && /^\d{5,10}$/.test(query.trim())) {
-          logger.info(`Query "${query}" looks like a note ID with 0 Coveo results, trying direct lookup...`);
-          try {
-            const note = await this.getNote(query.trim(), token);
-            if (note) {
-              logger.info(`Found note ${query} via direct lookup`);
-              return {
-                results: [{
-                  id: note.id,
-                  title: note.title,
-                  summary: note.summary,
-                  component: note.component,
-                  releaseDate: note.releaseDate,
-                  language: note.language,
-                  url: note.url
-                }],
-                totalResults: 1,
-                query
-              };
-            }
-          } catch (directError) {
-            logger.warn(`Direct note lookup failed: ${directError instanceof Error ? directError.message : String(directError)}`);
-          }
-        }
-
-        return {
-          results,
-          totalResults: data.totalCount || results.length,
-          query
-        };
-
-      } catch (coveoError) {
-        const errorMessage = coveoError instanceof Error ? coveoError.message : String(coveoError);
-        logger.warn(`⚠️ Primary Coveo search failed: ${errorMessage}`);
-        logger.info('Attempting direct lookup only when the query is a SAP Note ID');
-        
-        // Direct lookup is safe only when the user explicitly supplied a note ID.
-        if (/^\d{5,10}$/.test(query.trim())) {
-          logger.info(`🎯 Fallback 1: Query "${query}" appears to be a note ID, trying direct note access...`);
-          try {
-            const noteId = query.trim();
-            const note = await this.getNote(noteId, token);
-            if (note) {
-              logger.info(`✅ Fallback 1 SUCCESS: Found SAP Note ${noteId} via direct access`);
-              return {
-                results: [{
-                  id: noteId,
-                  title: note.title,
-                  summary: note.summary,
-                  component: note.component,
-                  releaseDate: note.releaseDate,
-                  language: note.language,
-                  url: note.url
-                }],
-                totalResults: 1,
-                query
-              };
-            } else {
-              logger.warn(`⚠️ Fallback 1: Direct note access returned null for note ${noteId}`);
-            }
-          } catch (directError) {
-            logger.warn(`❌ Fallback 1 failed: ${directError instanceof Error ? directError.message : String(directError)}`);
-          }
-        } else {
-          logger.debug(`📝 Query "${query}" doesn't match note ID pattern, skipping direct note access`);
-        }
-        
-        const helpfulMessage = `Search temporarily unavailable: Coveo search engine failed (${errorMessage}). ` +
-          'No search results are available. Try again later, search on https://me.sap.com/notes, ' +
-          'or use sap_note_fetch with a known SAP Note ID.';
-
-        logger.error(`❌ All search methods exhausted: ${helpfulMessage}`);
-        throw new Error(helpfulMessage);
-      }
-
+      logger.debug(`📊 Coveo Response: ${response.status} ${response.statusText}`);
+      if (!response.ok) throw new Error(`Coveo API returned HTTP ${response.status}.`);
+      const page = parseSearchPage(await response.json(), query);
+      if (page.results.length || !byId) return page;
     } catch (error) {
-      logger.error('❌ SAP Notes search failed:', error);
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      throw new Error(`SAP Notes search failed: ${errorMessage}`);
+      failure = error;
     }
+
+    // Only a user-supplied number permits a direct lookup after a failed
+    // search or an empty first page. Keep auth errors visible to withAuthRetry.
+    if (byId) {
+      try {
+        const note = await this.getNote(requested, token);
+        if (note) return { results: [directResult(requested, note)], totalResults: 1, query };
+        if (!failure) return { results: [], totalResults: 0, query };
+      } catch (error) {
+        failure = error;
+      }
+    }
+    const reason = failure instanceof Error ? failure.message : 'Invalid search response.';
+    throw new Error(`Search temporarily unavailable: ${reason} Try sap_note_fetch with a known SAP Note ID.`);
   }
 
   /**
@@ -1049,61 +964,6 @@ export class SapNotesApiClient {
       },
       enableDidYouMean: false
     };
-  }
-
-  /**
-   * Parse Coveo search response to our SAP Note format
-   */
-  private parseCoveoResponse(data: any): SapNoteResult[] {
-    const results: SapNoteResult[] = [];
-
-    if (!data.results || !Array.isArray(data.results)) {
-      logger.warn('⚠️ No results array in Coveo response');
-      return results;
-    }
-
-    logger.debug(`📄 Parsing ${data.results.length} Coveo results...`);
-
-    for (const item of data.results) {
-      try {
-        // Extract note ID from raw.mh_id (primary) or fallback to parsing
-        const noteId = item.raw?.mh_id || 
-                      item.raw?.permanentid?.match(/\d{6,8}/)?.[0] || 
-                      item.title?.match(/\d{6,8}/)?.[0] ||
-                      'unknown';
-
-        // Extract language (Coveo returns array like ["English"])
-        const languageArray = item.raw?.language || item.raw?.syslanguage || [];
-        const language = Array.isArray(languageArray) ? languageArray[0] : (languageArray || 'EN');
-        
-        // Extract component (Coveo returns array, take first element)
-        const componentArray = item.raw?.mh_app_component || item.raw?.mh_all_hierarchical_component || [];
-        const component = Array.isArray(componentArray) ? componentArray[0] : componentArray;
-
-        // Format release date from timestamp (milliseconds)
-        const releaseDate = item.raw?.date ? 
-          new Date(item.raw.date).toISOString().split('T')[0] : 
-          'Unknown';
-
-        const result: SapNoteResult = {
-          id: noteId,
-          title: item.title || 'Unknown Title',
-          summary: item.excerpt || item.raw?.mh_description || 'No summary available',
-          language: language,
-          releaseDate: releaseDate,
-          component: component,
-          url: item.raw?.mh_alt_url || item.clickUri || `https://launchpad.support.sap.com/#/notes/${noteId}`
-        };
-
-        logger.debug(`  ✓ Parsed note ${noteId}: ${item.title?.substring(0, 60)}...`);
-        results.push(result);
-      } catch (err) {
-        logger.warn(`⚠️ Failed to parse Coveo result item: ${err}`);
-      }
-    }
-
-    logger.debug(`✅ Successfully parsed ${results.length} SAP Notes from Coveo response`);
-    return results;
   }
 
   /**
