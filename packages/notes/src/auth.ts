@@ -1,4 +1,4 @@
-import { SapWebAuthenticator, type AuthConfig, type BrowserType, type ServiceProfile } from '@marianfoo/sap-mcp-auth';
+import { SapWebAuthenticator, loadMfaOptionsFromEnv, type AuthConfig, type BrowserType, type ServiceProfile } from '@marianfoo/sap-mcp-auth';
 import type { ServerConfig } from './types.js';
 import { logger } from './logger.js';
 import { validateNotesSession } from './session-validation.js';
@@ -29,6 +29,7 @@ export function createNotesAuthenticator(config: ServerConfig): SapWebAuthentica
     ssoStorageStateFile: config.ssoStorageStateFile,
     browserType: resolveBrowserType(process.env.PLAYWRIGHT_BROWSER_TYPE),
     sharedSsoTokenFastPath: true,
+    ...loadMfaOptionsFromEnv(config.headful, logger),
     logger
   };
 

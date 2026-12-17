@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+* **auth:** trusted-browser MFA bypass — tick SAP's "Trust this browser" box, persist the 90-day device cookies across session timeouts, and stretch their client-side expiry on save.
+* **auth:** headless second-factor handling — desktop notification plus a one-field loopback code page, an optional TOTP seed (`TOTP_SECRET` / `TOTP_SECRET_CMD`) for zero-touch logins, and one automatic retry on a rejected code.
+* **auth:** cookie-derived cache expiry (earliest session cookie, capped by `MAX_*_AGE_H`) instead of a blind TTL.
+* **auth:** optional IdP keepalive while the process runs.
+* **auth:** `status()` reporting plus `logout()` / `dropSessionCookies()`; `invalidateAuth()` now keeps device cookies instead of wiping everything.
+
+### Tests
+
+* Unit coverage for TOTP (RFC 6238 vectors), device-cookie handling, expiry math, and the authenticator's session/device split, with an injectable clock for fast time travel.
+
 ## [0.1.4](https://github.com/marianfoo/sap-mcp-servers/compare/sap-mcp-auth-v0.1.3...sap-mcp-auth-v0.1.4) (2026-11-20)
 
 

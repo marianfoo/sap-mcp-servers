@@ -5,6 +5,15 @@ export type ResolvedAuthMethod = 'password' | 'certificate' | 'interactive';
 export type BrowserType = 'chromium' | 'firefox' | 'webkit';
 
 /**
+ * How the second factor is answered.
+ * - `auto`        generate the passcode when a TOTP seed is available, otherwise ask out of band
+ * - `totp`        always generate (fails without a seed)
+ * - `interactive` always ask a human (notification + local code page, or TTY prompt)
+ * - `headful`     legacy behaviour: open a visible browser and wait
+ */
+export type MfaMode = 'auto' | 'totp' | 'interactive' | 'headful';
+
+/**
  * Minimal structural logger. Compatible with the custom stderr loggers used by
  * the SAP MCP servers and with pino. Injected so the package never depends on a
  * specific logging library.
@@ -41,11 +50,30 @@ export interface AuthConfig {
   browserType?: BrowserType;
   /** Browser launch attempts (resource-exhaustion backoff). Default 3. */
   launchRetries?: number;
+  /** Millisecond clock used for expiry math (tests inject a fake). Default `Date.now`. */
+  now?: () => number;
   /**
    * When true, reuse the shared SSO storage-state file as a session token
    * WITHOUT launching a browser (Notes behavior). Default false.
    */
   sharedSsoTokenFastPath?: boolean;
+  /** How the second factor is answered. Default `auto`. */
+  mfaMode?: MfaMode;
+  /** Base32 TOTP seed or full `otpauth://` URI. */
+  totpSecret?: string;
+  /** Shell command that prints the TOTP seed (e.g. a Keychain/pass lookup). */
+  totpSecretCommand?: string;
+  /** Tick "Trust this browser" (90-day MFA bypass). Default true. */
+  trustBrowser?: boolean;
+  /** Show a desktop notification before asking for a passcode. Default true. */
+  notify?: boolean;
+  /**
+   * Days a trusted-device cookie is kept client-side. The IdP accepts a longer
+   * client expiry and re-issues it, so this defaults to ~13 months.
+   */
+  deviceCookieExtensionDays?: number;
+  /** Keep the IdP session warm while the process runs. 0 disables, default 0. */
+  keepAliveIntervalMs?: number;
   logger?: Logger;
 }
 
@@ -68,7 +96,25 @@ export interface ServiceProfile {
   validateSession?: (cookieHeader: string, cookies?: Cookie[]) => Promise<boolean>;
   /** Optional override of the "left the auth pages" predicate (used during certificate auth). */
   authCompletePredicate?: (url: string) => boolean;
+  /** Cheap session-backed URL pinged by the keepalive (defaults to `sapLoginUrl`). */
+  keepAliveUrl?: string;
   userAgent?: string;
+}
+
+export interface AuthStatus {
+  /** True when a session is currently held in memory or on disk. */
+  hasSession: boolean;
+  /** True when cached cookies are still considered valid. */
+  valid: boolean;
+  /** Wall-clock end of the MFA bypass, if a trusted-device cookie exists. */
+  trustedUntil?: number;
+  /** Days until the MFA bypass ends. */
+  trustDaysLeft?: number;
+  /** True when a TOTP seed is available, so MFA never needs a human. */
+  totpConfigured: boolean;
+  /** Earliest expiry among the cached cookies. */
+  expiresAt?: number;
+  authMethod?: ResolvedAuthMethod;
 }
 
 export interface AuthSession {
@@ -85,4 +131,6 @@ export interface CachedToken {
   expiresAt: number;
   cookies?: Cookie[];
   authMethod?: ResolvedAuthMethod;
+  /** Server-issued end of the trusted-browser window (not the extended client expiry). */
+  trustedUntil?: number;
 }

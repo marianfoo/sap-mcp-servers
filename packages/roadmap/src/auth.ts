@@ -1,4 +1,4 @@
-import { SapWebAuthenticator, type AuthConfig, type ServiceProfile } from '@marianfoo/sap-mcp-auth';
+import { SapWebAuthenticator, loadMfaOptionsFromEnv, type AuthConfig, type ServiceProfile } from '@marianfoo/sap-mcp-auth';
 import type { ServerConfig } from './types.js';
 import { logger } from './logger.js';
 
@@ -20,6 +20,7 @@ export function createRoadmapAuthenticator(config: ServerConfig): SapWebAuthenti
     headful: config.headful,
     tokenCacheFile: config.tokenCacheFile,
     ssoStorageStateFile: config.ssoStorageStateFile,
+    ...loadMfaOptionsFromEnv(config.headful, logger),
     logger
   };
 

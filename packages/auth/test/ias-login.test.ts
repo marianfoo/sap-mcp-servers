@@ -36,6 +36,7 @@ class FakeLoginPage {
   currentUrl = 'about:blank';
   currentTitle = '';
   stage: Stage = 'initial';
+  rememberMe?: FakeElement;
   readonly filled: Array<{ label: 'username' | 'password'; origin: string; value: string }> = [];
 
   constructor(private readonly scenario: Scenario) {}
@@ -87,6 +88,9 @@ class FakeLoginPage {
     if (this.stage === 'password' && selector === '#j_password') {
       return new FakeElement(this, 'password');
     }
+    if (this.stage === 'password' && selector === '#rememberme') {
+      return this.rememberMe ??= new FakeElement(this, 'checkbox');
+    }
     if ((this.stage === 'username' || this.stage === 'password') && selector === '#logOnFormSubmit') {
       return new FakeElement(this, 'button');
     }
@@ -121,13 +125,23 @@ class FakeLoginPage {
 }
 
 class FakeElement {
+  checked = false;
+
   constructor(
     private readonly page: FakeLoginPage,
-    private readonly kind: 'username' | 'password' | 'button'
+    private readonly kind: 'username' | 'password' | 'button' | 'checkbox'
   ) {}
 
   async isVisible(): Promise<boolean> { return true; }
   async dispose(): Promise<void> {}
+
+  async evaluate<T>(fn: (element: unknown) => T): Promise<T> {
+    const self = this;
+    return fn({
+      get checked() { return self.checked; },
+      click() { self.checked = true; }
+    });
+  }
 
   async click(): Promise<void> {
     if (this.kind === 'button') this.page.advance();
