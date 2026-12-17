@@ -1,8 +1,18 @@
 import { request, type APIRequestContext, type Cookie } from 'playwright';
+import { toSafeRequestError } from './request-error.js';
 import { buildSapNotesSearchParams, isAuthenticationBootstrapResponse, SAP_NOTES_SEARCH_PATH } from './sap-notes-backend.js';
 
 /** Check the same protected search API used by the Notes tool, without reading old state files. */
 export async function validateNotesSession(cookieHeader: string, cookies?: Cookie[]): Promise<boolean> {
+  try {
+    return await checkSession(cookieHeader, cookies);
+  } catch (error) {
+    // Both cached and fresh login attempts pass failures on to shared auth.
+    throw toSafeRequestError(error);
+  }
+}
+
+async function checkSession(cookieHeader: string, cookies?: Cookie[]): Promise<boolean> {
   let context: APIRequestContext;
   try {
     context = await request.newContext({
