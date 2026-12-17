@@ -83,6 +83,25 @@ test('maxChars below the minimum is rejected', async t => {
   assert.equal(result.isError, true);
 });
 
+test('a truncated PDF still reports the full page count', async () => {
+  const body = syntheticPdf(Array(30).fill('A'.repeat(40)));
+  const result = await extractAttachmentText(body, 'application/pdf', 1000);
+  assert.equal(result.pages, 30);
+  assert.equal(result.truncated, true);
+  assert.equal(result.text.length, 1000);
+  assert.doesNotMatch(result.text, /Page 30/);
+});
+
+test('UTF-8 truncation preserves complete characters and distinguishes exact fits', async () => {
+  const prefix = '界'.repeat(999);
+  const exact = await extractAttachmentText(Buffer.from(prefix + '界'), 'text/plain', 1000);
+  assert.equal(exact.truncated, false);
+  assert.equal(exact.text, prefix + '界');
+  const cut = await extractAttachmentText(Buffer.from(prefix + '🙂more'), 'text/plain', 1000);
+  assert.equal(cut.truncated, true);
+  assert.equal(cut.text, prefix);
+});
+
 test('a PDF sent as application/octet-stream is recognized by its magic bytes', async () => {
   const result = await extractAttachmentText(syntheticPdf(['Octet PDF']), 'application/octet-stream');
   assert.equal(result.pages, 1);

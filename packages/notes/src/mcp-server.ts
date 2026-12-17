@@ -443,8 +443,9 @@ class SapNoteMcpServer {
               } else {
                 output.textError = `Text extraction is not supported for ${contentType}`;
               }
-            } catch (error) {
-              output.textError = `Text extraction failed: ${error instanceof Error ? error.message : String(error)}`;
+            } catch {
+              // Parser diagnostics may contain content from the attachment.
+              output.textError = 'Text extraction failed. The downloaded file is still available on disk.';
               logger.warn(`⚠️ [fetch_attachment] ${output.textError}`);
             }
           }
