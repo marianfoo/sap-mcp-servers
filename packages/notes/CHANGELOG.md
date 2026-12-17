@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.12](https://github.com/marianfoo/sap-mcp-servers/compare/sap-note-search-mcp-v0.3.11...sap-note-search-mcp-v0.3.12) (2026-12-17)
+
+
+### Features
+
+* **notes:** return attachment text from fetch_attachment ([#110](https://github.com/marianfoo/sap-mcp-servers/issues/110)) ([5596df9](https://github.com/marianfoo/sap-mcp-servers/commit/5596df98b5c78bc49037f102441c8ffe07182a95))
+
+
+### Bug Fixes
+
+* **notes:** keep session credentials out of Playwright errors and logs ([#118](https://github.com/marianfoo/sap-mcp-servers/issues/118)) ([849f19e](https://github.com/marianfoo/sap-mcp-servers/commit/849f19e102050dfaad6d049a0451519fb37d0d42)), closes [#114](https://github.com/marianfoo/sap-mcp-servers/issues/114)
+
 ## [0.3.11](https://github.com/marianfoo/sap-mcp-servers/compare/sap-note-search-mcp-v0.3.10...sap-note-search-mcp-v0.3.11) (2026-11-20)
 
 
