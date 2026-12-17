@@ -22,7 +22,7 @@ This [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server giv
 ## Features
 
 - **Search and fetch** — find notes and retrieve full content with metadata over stdio or HTTP
-- **Attachment downloads** — `fetch_attachment` saves referenced files locally over stdio, without overwriting existing files
+- **Attachment downloads** — `fetch_attachment` saves referenced files locally over stdio, without overwriting existing files, and optionally returns their text (PDF page by page) so the assistant can summarize a cookbook without opening it
 - **Enriched metadata** — validity ranges, support packages and patches, references, prerequisites, side effects, correction summaries, attachments
 - **Optional correction details** — `fetch(includeCorrections=true)` retrieves detailed ABAP correction instructions (affected objects, per-correction prerequisites) via an additional OData call
 - **Two auth methods** — username/password (recommended) or SAP Passport certificate
@@ -263,6 +263,11 @@ software download authorization. If a name search returns no match, copy the num
 Pass an attachment URL returned by `fetch` to download that file locally. Optional `outputDir`
 selects an existing directory; otherwise the tool creates a private temporary directory. Optional
 `filename` overrides the server-provided name. Existing files are never overwritten.
+
+Set `extractText=true` to also get the file's text in the result: PDFs page by page (text layer only,
+no images or diagrams), `text/*`, JSON and XML as UTF-8. `maxChars` (default 100,000) caps the returned
+text; the full file stays on disk. Unsupported or unreadable files are still saved and the result says
+why no text was returned (`textError`).
 
 The result contains the saved path, filename, content type, byte count and SHA-256. Downloads are
 limited to 100 MiB, 60 seconds per download attempt and five checked redirects. If SAP Documents
