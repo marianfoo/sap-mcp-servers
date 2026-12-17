@@ -15,6 +15,7 @@ import { createNotesAuthenticator } from './auth.js';
 import { SapNotesApiClient } from './sap-notes-api.js';
 import { validateAttachmentUrl } from './attachment-download.js';
 import { logger } from './logger.js';
+import { safeErrorMessage } from './request-error.js';
 import { SERVER_VERSION } from './version.js';
 import { resolveHeadful } from './headful.js';
 import {
@@ -26,8 +27,10 @@ import {
   SAP_NOTE_GET_DESCRIPTION,
   NoteAttachmentInputMcpSchema,
   NoteAttachmentOutputMcpSchema,
-  SAP_NOTE_ATTACHMENT_DESCRIPTION
+  SAP_NOTE_ATTACHMENT_DESCRIPTION,
+  DEFAULT_ATTACHMENT_TEXT_CHARS
 } from './schemas/sap-notes.js';
+import { extractAttachmentText } from './attachment-text.js';
 import { parseNoteContent } from './html-utils.js';
 import { registerSupportPackageTool } from './support-package-tool.js';
 
@@ -155,7 +158,7 @@ class SapNoteMcpServer {
     try {
       return await fn(cookieHeader);
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
+      const msg = safeErrorMessage(error);
       if (msg.includes('SESSION_EXPIRED') || /\b401\b/.test(msg) || msg.includes('Unauthorized') || msg.includes('session expired')) {
         logger.warn('Session expired, re-authenticating and retrying...');
         this.authenticator.invalidateAuth();
@@ -223,8 +226,8 @@ class SapNoteMcpServer {
           };
 
         } catch (error) {
-          logger.error('❌ Search failed:', error);
-          const errorMessage = error instanceof Error ? error.message : 'Unknown search error';
+          const errorMessage = safeErrorMessage(error, 'Unknown search error');
+          logger.error(`❌ Search failed: ${errorMessage}`);
 
           return {
             content: [{
@@ -274,7 +277,7 @@ class SapNoteMcpServer {
                 (noteDetail as any).correctionDetails = corrections;
               }
             } catch (corrError) {
-              logger.warn(`⚠️ Correction details fetch failed (non-fatal): ${corrError instanceof Error ? corrError.message : String(corrError)}`);
+              logger.warn(`⚠️ Correction details fetch failed (non-fatal): ${safeErrorMessage(corrError)}`);
             }
           }
 
@@ -352,8 +355,8 @@ class SapNoteMcpServer {
           };
 
         } catch (error) {
-          logger.error(`❌ Note retrieval failed for ${id}:`, error);
-          const errorMessage = error instanceof Error ? error.message : 'Unknown retrieval error';
+          const errorMessage = safeErrorMessage(error, 'Unknown retrieval error');
+          logger.error(`❌ Note retrieval failed for ${id}: ${errorMessage}`);
 
           return {
             content: [{
@@ -377,7 +380,7 @@ class SapNoteMcpServer {
         outputSchema: NoteAttachmentOutputMcpSchema,
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true }
       },
-      async ({ url, outputDir, filename }) => {
+      async ({ url, outputDir, filename, extractText, maxChars }) => {
         logger.info('Downloading SAP Note attachment');
 
         try {
@@ -422,25 +425,52 @@ class SapNoteMcpServer {
           }
 
           const sha256 = createHash('sha256').update(body).digest('hex');
-          const output = { path: target, filename: safeName, contentType, bytes, sha256 };
+          const output: {
+            path: string; filename: string; contentType: string; bytes: number; sha256: string;
+            text?: string; pages?: number; textTruncated?: boolean; textError?: string;
+          } = { path: target, filename: safeName, contentType, bytes, sha256 };
 
           logger.info(`✅ [fetch_attachment] Saved ${bytes} bytes to ${target}`);
 
+          // Text extraction is best effort: the file is already saved, so a failure is reported, not thrown.
+          const limit = maxChars ?? DEFAULT_ATTACHMENT_TEXT_CHARS;
+          if (extractText) {
+            try {
+              const extracted = await extractAttachmentText(body, contentType, limit);
+              if (extracted) {
+                output.text = extracted.text;
+                if (extracted.pages !== undefined) output.pages = extracted.pages;
+                output.textTruncated = extracted.truncated;
+              } else {
+                output.textError = `Text extraction is not supported for ${contentType}`;
+              }
+            } catch {
+              // Parser diagnostics may contain content from the attachment.
+              output.textError = 'Text extraction failed. The downloaded file is still available on disk.';
+              logger.warn(`⚠️ [fetch_attachment] ${output.textError}`);
+            }
+          }
+
+          let text = `Saved attachment to ${target}\n` +
+                     `  filename    : ${safeName}\n` +
+                     `  content type: ${contentType}\n` +
+                     `  size        : ${bytes.toLocaleString()} bytes\n` +
+                     `  sha256      : ${sha256}`;
+          if (output.pages !== undefined) text += `\n  pages       : ${output.pages}`;
+          if (output.textError) text += `\n  text        : not extracted (${output.textError})`;
+          if (output.text !== undefined) {
+            if (output.textTruncated) text += `\n  text        : truncated at ${limit.toLocaleString()} characters (full file on disk)`;
+            text += `\n\n${output.text}`;
+          }
+
           return {
-            content: [{
-              type: 'text',
-              text: `Saved attachment to ${target}\n` +
-                    `  filename    : ${safeName}\n` +
-                    `  content type: ${contentType}\n` +
-                    `  size        : ${bytes.toLocaleString()} bytes\n` +
-                    `  sha256      : ${sha256}`
-            }],
+            content: [{ type: 'text', text }],
             structuredContent: output
           };
 
         } catch (error) {
-          logger.error(`❌ Attachment download failed for ${url}:`, error);
-          const errorMessage = error instanceof Error ? error.message : 'Unknown download error';
+          const errorMessage = safeErrorMessage(error, 'Unknown download error');
+          logger.error(`❌ Attachment download failed for ${url}: ${errorMessage}`);
 
           return {
             content: [{

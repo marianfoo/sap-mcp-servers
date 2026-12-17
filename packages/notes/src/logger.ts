@@ -1,4 +1,5 @@
 import pino from 'pino';
+import { safeErrorMessage, toSafeRequestError } from './request-error.js';
 
 // Create logger with environment-based configuration
 const isDevelopment = process.env.NODE_ENV !== 'production';
@@ -14,24 +15,36 @@ const isMcpMode = !process.stdin.isTTY || !process.stdout.isTTY || process.env.M
 // This allows authentication progress to be visible while keeping noise low
 const effectiveLogLevel = isMcpMode ? 'warn' : logLevel;
 
+// Shared auth can log failures before control returns to a Notes tool.
+// Clean messages and Error arguments before either logger serializes them.
+function safeLogArgument(value: unknown): unknown {
+  if (value instanceof Error) return toSafeRequestError(value);
+  return typeof value === 'string' ? safeErrorMessage(value) : value;
+}
+
+function formatMcpMessage(msg: string, obj?: unknown): string {
+  const message = safeErrorMessage(msg);
+  return obj ? `${message} ${JSON.stringify(safeLogArgument(obj))}` : message;
+}
+
 // Create a simple stderr logger for MCP mode
 const createMcpLogger = () => {
   return {
     warn: (msg: string, obj?: any) => {
       const timestamp = new Date().toISOString().substring(11, 19);
-      const message = obj ? `${msg} ${JSON.stringify(obj)}` : msg;
+      const message = formatMcpMessage(msg, obj);
       process.stderr.write(`[${timestamp}] ${message}\n`);
     },
     error: (msg: string, obj?: any) => {
       const timestamp = new Date().toISOString().substring(11, 19);
-      const message = obj ? `${msg} ${JSON.stringify(obj)}` : msg;
+      const message = formatMcpMessage(msg, obj);
       process.stderr.write(`[${timestamp}] ERROR: ${message}\n`);
     },
     info: (msg: string, obj?: any) => {
       // Enable info logs if LOG_LEVEL is debug
       if (logLevel === 'debug' || logLevel === 'info') {
         const timestamp = new Date().toISOString().substring(11, 19);
-        const message = obj ? `${msg} ${JSON.stringify(obj)}` : msg;
+        const message = formatMcpMessage(msg, obj);
         process.stderr.write(`[${timestamp}] INFO: ${message}\n`);
       }
     },
@@ -39,7 +52,7 @@ const createMcpLogger = () => {
       // Enable debug logs if LOG_LEVEL is debug
       if (logLevel === 'debug') {
         const timestamp = new Date().toISOString().substring(11, 19);
-        const message = obj ? `${msg} ${JSON.stringify(obj)}` : msg;
+        const message = formatMcpMessage(msg, obj);
         process.stderr.write(`[${timestamp}] DEBUG: ${message}\n`);
       }
     }
@@ -48,6 +61,12 @@ const createMcpLogger = () => {
 
 export const logger = isMcpMode ? createMcpLogger() : pino({
   level: effectiveLogLevel,
+  hooks: {
+    logMethod(args, method) {
+      for (let i = 0; i < args.length; i++) args[i] = safeLogArgument(args[i]);
+      method.apply(this, args);
+    }
+  },
   // Use pretty printing only in development
   transport: isDevelopment ? {
     target: 'pino-pretty',

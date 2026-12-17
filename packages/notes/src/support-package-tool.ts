@@ -3,6 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { SapNotesApiClient } from './sap-notes-api.js';
 import { DEFAULT_MAX_NOTES, MAX_PACKAGE_NOTES, formatSupportPackageContent } from './support-package-backend.js';
 import { logger } from './logger.js';
+import { safeErrorMessage } from './request-error.js';
 
 const JSON_SCHEMA_2020_12 = 'https://json-schema.org/draft/2020-12/schema';
 
@@ -86,7 +87,7 @@ export function registerSupportPackageTool(
           structuredContent: content as unknown as Record<string, unknown>
         };
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        const message = safeErrorMessage(error);
         logger.error(`❌ [${SUPPORT_PACKAGE_TOOL_NAME}] failed for ${pkg}: ${message}`);
         return {
           content: [{ type: 'text' as const, text: `Failed to load support package ${pkg}: ${message}` }],

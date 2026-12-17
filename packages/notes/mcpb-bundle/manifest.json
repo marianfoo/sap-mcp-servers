@@ -57,7 +57,7 @@
     },
     {
       "name": "fetch_attachment",
-      "description": "Download an SAP Note attachment to a new local file without overwriting existing files."
+      "description": "Download an SAP Note attachment to a new local file without overwriting existing files; optionally return its text (PDF page by page)."
     },
     {
       "name": "support_package_notes",

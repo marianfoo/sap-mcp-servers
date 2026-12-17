@@ -13,6 +13,7 @@ import type { SapWebAuthenticator } from '@marianfoo/sap-mcp-auth';
 import { createNotesAuthenticator } from './auth.js';
 import { SapNotesApiClient } from './sap-notes-api.js';
 import { logger } from './logger.js';
+import { safeErrorMessage } from './request-error.js';
 import { SERVER_VERSION } from './version.js';
 import { resolveHeadful } from './headful.js';
 import {
@@ -216,7 +217,7 @@ class HttpSapNoteMcpServer {
     try {
       return await fn(cookieHeader);
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
+      const msg = safeErrorMessage(error);
       if (msg.includes('SESSION_EXPIRED') || /\b401\b/.test(msg) || msg.includes('Unauthorized') || msg.includes('session expired')) {
         logger.warn('Session expired, re-authenticating and retrying...');
         this.authenticator.invalidateAuth();
@@ -287,8 +288,8 @@ class HttpSapNoteMcpServer {
             structuredContent: output
           };
         } catch (error) {
-          logger.error('❌ Search failed:', error);
-          const errorMessage = error instanceof Error ? error.message : 'Unknown search error';
+          const errorMessage = safeErrorMessage(error, 'Unknown search error');
+          logger.error(`❌ Search failed: ${errorMessage}`);
           return {
             content: [{ type: 'text', text: `Search failed: ${errorMessage}` }],
             isError: true
@@ -331,7 +332,7 @@ class HttpSapNoteMcpServer {
                 (noteDetail as any).correctionDetails = corrections;
               }
             } catch (corrError) {
-              logger.warn(`⚠️ Correction details fetch failed (non-fatal): ${corrError instanceof Error ? corrError.message : String(corrError)}`);
+              logger.warn(`⚠️ Correction details fetch failed (non-fatal): ${safeErrorMessage(corrError)}`);
             }
           }
 
@@ -405,8 +406,8 @@ class HttpSapNoteMcpServer {
             structuredContent: output
           };
         } catch (error) {
-          logger.error(`❌ Note retrieval failed for ${id}:`, error);
-          const errorMessage = error instanceof Error ? error.message : 'Unknown retrieval error';
+          const errorMessage = safeErrorMessage(error, 'Unknown retrieval error');
+          logger.error(`❌ Note retrieval failed for ${id}: ${errorMessage}`);
           return {
             content: [{ type: 'text', text: `Failed to retrieve SAP Note ${id}: ${errorMessage}` }],
             isError: true
@@ -452,7 +453,7 @@ class HttpSapNoteMcpServer {
         await mcp.connect(transport);
         await transport.handleRequest(req, res, req.body);
       } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
+        const msg = safeErrorMessage(error);
         logger.error(`Error handling MCP request: ${msg}`);
         if (!res.headersSent) {
           res.status(500).json({

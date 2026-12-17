@@ -3,11 +3,13 @@ import { downloadAttachment, AttachmentLoginRequiredError } from './attachment-d
 import { DOCUMENT_HOST, loginForDocumentAttachments, saveDocumentCookies, withDocumentCookies } from './document-attachment-auth.js';
 import type { ServerConfig } from './types.js';
 import { logger } from './logger.js';
+import { safeErrorMessage, toSafeRequestError } from './request-error.js';
 import { existsSync } from 'fs';
 import {
   chromium,
   request,
   type APIRequestContext,
+  type APIResponse,
   type Browser,
   type Cookie,
   type BrowserContextOptions,
@@ -285,7 +287,7 @@ export class SapNotesApiClient {
         await this.documentLogin;
       }
     } catch (error) {
-      logger.warn('SAP document sign-in failed', error);
+      logger.warn(`SAP document sign-in failed: ${safeErrorMessage(error)}`);
       throw new Error('Could not sign in to SAP document attachments. Check the configured SAP credentials; ' +
         'use HEADFUL=true to complete MFA or an interactive sign-in. No further login was attempted.');
     }
@@ -318,12 +320,11 @@ export class SapNotesApiClient {
     token: string,
     params?: URLSearchParams | Record<string, string>
   ): Promise<unknown> {
-    const context = await this.ensureBackendRequestContext(token);
-    const response = await context.get(path, { params, failOnStatusCode: false });
-
-    let body = '';
+    let response: APIResponse | undefined;
     try {
-      body = await response.text();
+      const context = await this.ensureBackendRequestContext(token);
+      response = await context.get(path, { params, failOnStatusCode: false });
+      const body = await response.text();
       const status = response.status();
       const contentType = response.headers()['content-type'];
 
@@ -340,8 +341,10 @@ export class SapNotesApiClient {
       } catch {
         throw new Error(`SAP backend returned non-JSON content for ${path}`);
       }
+    } catch (error) {
+      throw toSafeRequestError(error);
     } finally {
-      await response.dispose().catch(() => {});
+      await response?.dispose().catch(() => {});
     }
   }
 
@@ -531,7 +534,7 @@ export class SapNotesApiClient {
       try {
         return await this.searchViaBackend(query, token, maxResults);
       } catch (backendError) {
-        const message = backendError instanceof Error ? backendError.message : String(backendError);
+        const message = safeErrorMessage(backendError);
         if (isSessionExpiredError(backendError) || isRateLimitError(backendError)) throw backendError;
         logger.warn(`⚠️ SAP for Me backend search failed, falling back to Coveo: ${message}`);
       }
@@ -546,7 +549,7 @@ export class SapNotesApiClient {
           coveoToken = await this.getCoveoToken(token);
           logger.debug(`✅ Successfully obtained Coveo token (length: ${coveoToken.length})`);
         } catch (tokenError) {
-          const tokenErrorMsg = tokenError instanceof Error ? tokenError.message : String(tokenError);
+          const tokenErrorMsg = safeErrorMessage(tokenError);
           logger.warn(`⚠️ Coveo token extraction failed: ${tokenErrorMsg}`);
           throw new Error(`Coveo token extraction failed: ${tokenErrorMsg}`);
         }
@@ -610,7 +613,7 @@ export class SapNotesApiClient {
               };
             }
           } catch (directError) {
-            logger.warn(`Direct note lookup failed: ${directError instanceof Error ? directError.message : String(directError)}`);
+            logger.warn(`Direct note lookup failed: ${safeErrorMessage(directError)}`);
           }
         }
 
@@ -621,7 +624,7 @@ export class SapNotesApiClient {
         };
 
       } catch (coveoError) {
-        const errorMessage = coveoError instanceof Error ? coveoError.message : String(coveoError);
+        const errorMessage = safeErrorMessage(coveoError);
         logger.warn(`⚠️ Primary Coveo search failed: ${errorMessage}`);
         logger.info('🔄 Attempting fallback search methods...');
         
@@ -650,7 +653,7 @@ export class SapNotesApiClient {
               logger.warn(`⚠️ Fallback 1: Direct note access returned null for note ${noteId}`);
             }
           } catch (directError) {
-            logger.warn(`❌ Fallback 1 failed: ${directError instanceof Error ? directError.message : String(directError)}`);
+            logger.warn(`❌ Fallback 1 failed: ${safeErrorMessage(directError)}`);
           }
         } else {
           logger.debug(`📝 Query "${query}" doesn't match note ID pattern, skipping direct note access`);
@@ -682,8 +685,8 @@ export class SapNotesApiClient {
       }
 
     } catch (error) {
-      logger.error('❌ SAP Notes search failed:', error);
-      const errorMessage = error instanceof Error ? error.message : String(error);
+      const errorMessage = safeErrorMessage(error);
+      logger.error(`❌ SAP Notes search failed: ${errorMessage}`);
       throw new Error(`SAP Notes search failed: ${errorMessage}`);
     }
   }
@@ -701,7 +704,7 @@ export class SapNotesApiClient {
         const backendNote = await this.getNoteViaBackend(noteId, token);
         if (backendNote) return backendNote;
       } catch (backendError) {
-        const message = backendError instanceof Error ? backendError.message : String(backendError);
+        const message = safeErrorMessage(backendError);
         if (isSessionExpiredError(backendError) || isRateLimitError(backendError)) throw backendError;
         logger.warn(`⚠️ SAP for Me backend Detail failed, trying legacy fallbacks: ${message}`);
       }
@@ -715,7 +718,7 @@ export class SapNotesApiClient {
           return note;
         }
       } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
+        const errorMessage = safeErrorMessage(error);
         if (isSessionExpiredError(error) || isRateLimitError(error)) throw error;
         logger.warn(`⚠️ Playwright approach failed: ${errorMessage}, trying HTTP fallbacks`);
       }
@@ -731,7 +734,7 @@ export class SapNotesApiClient {
           }
         }
       } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
+        const errorMessage = safeErrorMessage(error);
         if (isSessionExpiredError(error) || isRateLimitError(error)) throw error;
         logger.debug(`Raw notes HTTP API failed: ${errorMessage}, trying OData fallbacks`);
       }
@@ -752,7 +755,7 @@ export class SapNotesApiClient {
             return note;
           }
         } catch (error) {
-          const errorMessage = error instanceof Error ? error.message : String(error);
+          const errorMessage = safeErrorMessage(error);
           if (isSessionExpiredError(error) || isRateLimitError(error)) throw error;
           logger.warn(`⚠️ Endpoint ${endpoint} failed: ${errorMessage}`);
         }
@@ -762,11 +765,11 @@ export class SapNotesApiClient {
       return null;
 
     } catch (error) {
-      logger.error(`❌ Failed to get SAP Note ${noteId}:`, error);
+      const errorMessage = safeErrorMessage(error);
+      logger.error(`❌ Failed to get SAP Note ${noteId}: ${errorMessage}`);
       if (isRateLimitError(error)) {
         throw new Error(`HTTP 429: SAP Notes rate limited for ${noteId}; retry later`);
       }
-      const errorMessage = error instanceof Error ? error.message : String(error);
       throw new Error(`Failed to get SAP Note ${noteId}: ${errorMessage}`);
     }
   }
@@ -779,7 +782,7 @@ export class SapNotesApiClient {
       const response = await this.makeRequest('/services/odata/svt/snogwscorr/$metadata', token);
       return response.ok;
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
+      const errorMessage = safeErrorMessage(error);
       logger.warn('SAP Notes API health check failed:', errorMessage);
       return false;
     }
@@ -844,7 +847,7 @@ export class SapNotesApiClient {
             }
           } catch (tadirErr) {
             if (isSessionExpiredError(tadirErr)) throw tadirErr;
-            logger.debug(`TADIR fetch failed for correction ${entry.Aleid}: ${tadirErr}`);
+            logger.debug(`TADIR fetch failed for correction ${entry.Aleid}: ${safeErrorMessage(tadirErr)}`);
           }
 
           // Fetch Prerequisites — optional, may fail
@@ -857,14 +860,14 @@ export class SapNotesApiClient {
             }
           } catch (preErr) {
             if (isSessionExpiredError(preErr)) throw preErr;
-            logger.debug(`Prerequisite fetch failed for correction ${entry.Aleid}: ${preErr}`);
+            logger.debug(`Prerequisite fetch failed for correction ${entry.Aleid}: ${safeErrorMessage(preErr)}`);
           }
 
           allCorrections.push(correction);
         }
       } catch (compError) {
         if (isSessionExpiredError(compError)) throw compError;
-        logger.warn(`⚠️ Correction fetch failed for PakId=${pakId} (non-fatal): ${compError instanceof Error ? compError.message : String(compError)}`);
+        logger.warn(`⚠️ Correction fetch failed for PakId=${pakId} (non-fatal): ${safeErrorMessage(compError)}`);
       }
     }
 
@@ -957,7 +960,6 @@ export class SapNotesApiClient {
     logger.debug(`🔍 ENHANCED DEBUG: Cookie formatting analysis:`);
     logger.debug(`   📊 Input token length: ${sapToken.length}`);
     logger.debug(`   🔧 Contains '=': ${sapToken.includes('=')}`);
-    logger.debug(`   📄 First 50 chars: ${sapToken.substring(0, 50)}...`);
     
     // If sapToken is already in proper cookie format (contains '='), use as-is
     if (sapToken.includes('=')) {
@@ -1050,7 +1052,6 @@ export class SapNotesApiClient {
         
         logger.debug(`❌ Direct API Error Details:`);
         logger.debug(`   Status: ${appResponse.status} ${appResponse.statusText}`);
-        logger.debug(`   Headers: ${JSON.stringify(Object.fromEntries(appResponse.headers.entries()))}`);
         logger.debug(`   Body: ${errorBody.substring(0, 200)}${errorBody.length > 200 ? '...' : ''}`);
         
         throw new Error(`Coveo app initialization failed: ${appResponse.status} ${appResponse.statusText}. Response: ${errorBody.substring(0, 100)}`);
@@ -1080,7 +1081,7 @@ export class SapNotesApiClient {
       return tokenData.token;
 
     } catch (error) {
-      const errorMsg = error instanceof Error ? error.message : String(error);
+      const errorMsg = safeErrorMessage(error);
       logger.warn(`❌ Direct API failed: ${errorMsg}`);
       throw error;
     }
@@ -1103,7 +1104,7 @@ export class SapNotesApiClient {
     try {
       token = await this.getCoveoTokenDirect(sapToken);
     } catch (directError) {
-      const directErrorMsg = directError instanceof Error ? directError.message : String(directError);
+      const directErrorMsg = safeErrorMessage(directError);
       logger.warn(`Direct Coveo API failed: ${directErrorMsg}, falling back to Playwright...`);
 
       // Method 2: Fallback to Playwright navigation
@@ -1152,7 +1153,6 @@ export class SapNotesApiClient {
         const authHeader = request.headers()['authorization'];
         if (authHeader && request.url().includes('coveo.com')) {
           logger.debug(`📡 Coveo request: ${request.url().substring(0, 80)}`);
-          logger.debug(`🔑 Auth header: ${authHeader.substring(0, 50)}...`);
           if (authHeader.startsWith('Bearer ')) {
             coveoToken = authHeader.replace('Bearer ', '');
             logger.debug(`🎯 CAPTURED Coveo token from request header (length: ${coveoToken.length})`);
@@ -1167,15 +1167,8 @@ export class SapNotesApiClient {
             logger.debug(`🔍 ENHANCED DEBUG: Detected CoveoToken endpoint response`);
             logger.debug(`   📊 Status: ${response.status()} ${response.statusText()}`);
             logger.debug(`   🌐 URL: ${response.url()}`);
-            const headersObj: Record<string, string> = {};
-            for (const [key, value] of Object.entries(response.headers())) {
-              headersObj[key] = value;
-            }
-            logger.debug(`   🔧 Headers: ${JSON.stringify(headersObj)}`);            
-            
             if (response.ok()) {
               const responseText = await response.text();
-              logger.debug(`   📄 Raw response body (first 200 chars): ${responseText.substring(0, 200)}...`);
               
               try {
                 const tokenData = JSON.parse(responseText);
@@ -1184,7 +1177,6 @@ export class SapNotesApiClient {
                 if (tokenData.token) {
                   coveoToken = tokenData.token;
                   logger.debug(`   ✅ SUCCESS: Token extracted (length: ${tokenData.token.length})`);
-                  logger.debug(`   🔑 Token preview: ${tokenData.token.substring(0, 20)}...${tokenData.token.substring(tokenData.token.length - 20)}`);
                   
                   // Log additional metadata
                   if (tokenData.organizationId) {
@@ -1226,7 +1218,7 @@ export class SapNotesApiClient {
         });
         logger.debug(`📊 Home page loaded: ${response?.status()} - ${page.url().substring(0, 100)}...`);
       } catch (gotoError) {
-        logger.warn(`⚠️ Home page navigation timeout/error, trying direct search page: ${gotoError instanceof Error ? gotoError.message : String(gotoError)}`);
+        logger.warn(`⚠️ Home page navigation timeout/error, trying direct search page: ${safeErrorMessage(gotoError)}`);
         // Continue anyway - maybe direct navigation to search will work
       }
 
@@ -1284,7 +1276,7 @@ export class SapNotesApiClient {
           });
           logger.debug(`📊 Search page loaded: ${response?.status()} - ${page.url().substring(0, 100)}...`);
         } catch (searchGotoError) {
-          logger.warn(`⚠️ Search page navigation had issues: ${searchGotoError instanceof Error ? searchGotoError.message : String(searchGotoError)}`);
+          logger.warn(`⚠️ Search page navigation had issues: ${safeErrorMessage(searchGotoError)}`);
           // Continue anyway - token might have been captured already
         }
 
@@ -1434,10 +1426,11 @@ export class SapNotesApiClient {
       throw new Error('Unable to extract Coveo token from SAP search page');
       
     } catch (error) {
-      logger.error('❌ Failed to get Coveo token:', error);
+      const message = safeErrorMessage(error, 'Unknown error');
+      logger.error(`❌ Failed to get Coveo token: ${message}`);
       
       // If session expired, throw special error and close browser to force re-auth
-      if (error instanceof Error && error.message.includes('Session expired')) {
+      if (message.includes('Session expired')) {
         logger.warn('🔄 Session expired detected - closing browser to force fresh authentication');
         if (this.browser) {
           await this.browser.close().catch(() => {});
@@ -1447,7 +1440,7 @@ export class SapNotesApiClient {
         throw new Error('SESSION_EXPIRED');
       }
       
-      throw new Error(`Failed to get Coveo bearer token: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      throw new Error(`Failed to get Coveo bearer token: ${message}`);
     } finally {
       // Only close the page, keep browser alive for session cookie persistence
       if (page) {
@@ -2343,7 +2336,7 @@ export class SapNotesApiClient {
           throw error;
         }
 
-        const errorMessage = error instanceof Error ? error.message : String(error);
+        const errorMessage = safeErrorMessage(error);
         const nextStorageState = storageStateCandidates.shift();
 
         if (nextStorageState) {
@@ -2543,7 +2536,7 @@ export class SapNotesApiClient {
       return null;
 
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
+      const errorMessage = safeErrorMessage(error);
       logger.error(`❌ Playwright note extraction failed: ${errorMessage}`);
       sessionExpired = isSessionExpiredError(error);
       if (sessionExpired) {
