@@ -38,7 +38,7 @@
     "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.2.3",
     "husky": "^9.1.7",
-    "rimraf": "^6.1.4",
-    "typescript": "^7.0.2"
+    "rimraf": "^6.1.5",
+    "typescript": "^7.1.2"
   }
 }
