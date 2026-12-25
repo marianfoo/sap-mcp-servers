@@ -568,7 +568,6 @@ export class SapNotesApiClient {
             'accept-language': 'en-US,en;q=0.9',
             'authorization': `Bearer ${coveoToken}`,
             'content-type': 'application/json',
-            'cookie': token,
             'referer': 'https://me.sap.com/',
             'origin': 'https://me.sap.com'
           },
