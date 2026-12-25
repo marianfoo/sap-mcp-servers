@@ -13,6 +13,26 @@ function buildDetail(client, sapNote, noteId = '3096734') {
   return client.buildNoteDetail(sapNote, noteId);
 }
 
+test('the Coveo search request does not carry the SAP session cookies', async t => {
+  const client = createClient();
+  const cookieValue = 'fake-sap-session-value';
+  t.mock.method(client, 'searchViaBackend', async () => { throw new Error('Backend unavailable'); });
+  t.mock.method(client, 'getCoveoToken', async () => 'fake-coveo-token');
+  const fetch = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ results: [{ raw: { mh_id: '123456' } }], totalCount: 1 }));
+
+  const { results } = await client.searchNotes('test', `SAP_SESSIONID=${cookieValue}`);
+
+  assert.deepEqual(results.map(note => note.id), ['123456']);
+  assert.equal(fetch.mock.callCount(), 1);
+  const [url, init] = fetch.mock.calls[0].arguments;
+  const headers = new Headers(init.headers);
+  assert.equal(new URL(url).pathname, '/rest/search/v2');
+  assert.equal(headers.get('authorization'), 'Bearer fake-coveo-token');
+  assert.equal(headers.has('cookie'), false);
+  assert.ok(!JSON.stringify([url, [...headers], init.body]).includes(cookieValue));
+});
+
 test('a backend rate limit never becomes a successful placeholder note', async () => {
   const client = createClient();
   let fallbackCalls = 0;
